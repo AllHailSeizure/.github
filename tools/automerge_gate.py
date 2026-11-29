@@ -844,13 +844,13 @@ def close_linked_issues(
 ) -> bool:
     """Close still-open same-repo issues linked by closingIssuesReferences.
 
-    Already-closed issues are left alone. A failed lookup or close is an error.
+    Already-closed issues are left alone. A failed lookup or close is
+    non-fatal: it is logged as a warning and does not fail the run.
     Cross-repo references are skipped.
     """
     if not repo:
-        print("GITHUB_REPOSITORY is not set", file=sys.stderr)
-        return False
-    ok = True
+        print("::warning::GITHUB_REPOSITORY is not set")
+        return True
     comment = linked_issue_comment(pull_number)
     for number in same_repo_linked_issue_numbers(refs, repo):
         state = _issue_state(number, repo, env)
@@ -859,21 +859,22 @@ def close_linked_issues(
             continue
         if state != "open":
             print(
-                f"#{pull_number}: failed to close issue #{number} "
-                f"(state {state or 'unknown'})",
-                file=sys.stderr,
+                f"::warning::#{pull_number}: failed to close issue #{number} "
+                f"(state {state or 'unknown'})"
             )
-            ok = False
             continue
         result = _run(close_issue_command(number, repo, comment), env)
         if result.returncode != 0:
-            print(result.stderr or result.stdout, file=sys.stderr)
-            ok = False
+            detail = (result.stderr or result.stdout).strip()
+            print(
+                f"::warning::#{pull_number}: failed to close issue #{number}"
+                + (f": {detail}" if detail else "")
+            )
             continue
         if result.stdout.strip():
             print(result.stdout.strip())
         print(f"#{pull_number}: closed issue #{number}")
-    return ok
+    return True
 
 
 def consider(number: int, env: dict[str, str], *, allow_merge: bool = True) -> Outcome:
@@ -945,8 +946,8 @@ def consider(number: int, env: dict[str, str], *, allow_merge: bool = True) -> O
             print(f"#{number}: base moved before the merge; updating instead")
             return update_and_approve(number, sha, branch, repo, env)
         return Outcome(False)
-    ok = close_linked_issues(number, pull.get("closingIssuesReferences"), repo, env)
-    return Outcome(ok, merged=True)
+    close_linked_issues(number, pull.get("closingIssuesReferences"), repo, env)
+    return Outcome(True, merged=True)
 
 
 def _behind_and_must_update(
