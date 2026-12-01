@@ -1,47 +1,14 @@
-# Reusable Devvit tag release. A caller workflow triggers on `push: tags: ['v*']`
-# and calls this one; the job publishes THAT EXACT tagged commit to the Devvit
-# App Store, with the version taken from the tag.
-#
-# Lockstep (tag == package.json == package-lock.json == Devvit store) is
-# verified BEFORE anything is published, and CI never pushes a commit back. To
-# release: bump the version in a PR and merge it (Nate or Devviteloper may
-# merge Devvit PRs). Only Nate approves releases. Once Nate has approved a
-# release, Devviteloper pushes the vX.Y.Z tag (for example
-# `git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`). This
-# workflow does not enforce that approval; it is a process rule.
-#
-# Fails before publishing when: the run is not a tag push, the tag is not
-# strict 3-part SemVer (vMAJOR.MINOR.PATCH), the tag moved after the run
-# started, the commit is not on the default branch, package.json or
-# package-lock.json disagree with the tag, CI on the tagged commit is not
-# green, or LICENSE / README.md is missing or empty.
-# The last two are the shared release-gates.yml, run first as the `gates` job.
-#
-# Caller example (the caller's job must grant every permission listed; a
-# called workflow cannot be granted more than its caller has):
-#   on:
-#     push:
-#       tags: ['v*']
-#   jobs:
-#     release:
-#       permissions:
-#         contents: write   # GitHub Release
-#         actions: read     # release gates: read CI workflow runs
-#         checks: read      # release gates: read check runs
-#         statuses: read    # release gates: read commit statuses
-#       uses: AllHailSeizure/.github/.github/workflows/devvit-release.yml@master
-#       with:
-#         visibility: unlisted   # or: public
-#
-# Concurrency: one release per repository at a time, and a running release is
-# never cancelled. GitHub keeps only ONE queued run per group, so a third tag
-# pushed while two are waiting cancels the older queued one. Push tags one at a
-# time.
-name: Devvit tag release
+# Merge the version bump first. Nate approves each release before dispatch
+# or, for callers that still use tag pushes, before Devviteloper pushes the tag.
+name: Devvit release
 
 "on":
   workflow_call:
     inputs:
+      tag:
+        description: Version tag to create on the default branch for a manual release
+        type: string
+        required: false
       visibility:
         description: Devvit App Store publish visibility, `unlisted` or `public`
         type: string
@@ -54,6 +21,10 @@ name: Devvit tag release
 permissions:
   contents: read
 
+concurrency:
+  group: devvit-release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   gates:
     name: Release gates
@@ -62,42 +33,32 @@ jobs:
       actions: read
       checks: read
       statuses: read
-    uses: AllHailSeizure/.github/.github/workflows/release-gates.yml@master
+    uses: ./.github/workflows/release-gates.yml
+    with:
+      allow_workflow_dispatch: true
 
-  publish:
-    name: Publish to Devvit App Store
+  tag:
+    name: Validate version and tag
     needs: gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # Least privilege: this job cannot write to the repository.
+    timeout-minutes: 5
     permissions:
-      contents: read
-    concurrency:
-      group: devvit-release-${{ github.repository }}
-      cancel-in-progress: false
+      contents: write
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
     steps:
-      - name: Require a tag push
+      - name: Validate release visibility
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
           VISIBILITY: ${{ inputs.visibility }}
         shell: bash
         run: |
-          if [[ "$EVENT_NAME" != "push" || "$REF_TYPE" != "tag" ]]; then
-            echo "::error::Devvit releases run only on a tag push (got event '$EVENT_NAME', ref type '$REF_TYPE')."
-            exit 1
-          fi
           if [[ "$VISIBILITY" != "unlisted" && "$VISIBILITY" != "public" ]]; then
             echo "::error::visibility must be 'unlisted' or 'public' (got '$VISIBILITY')."
             exit 1
           fi
 
-      # Pinned to the commit the tag push resolved to, not to a branch or to a
-      # tag name that could be moved while the run is queued.
-      - name: Checkout the tagged commit
+      - name: Checkout the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -107,11 +68,14 @@ jobs:
       - name: Validate tag and lockstep versions
         id: ver
         env:
-          TAG: ${{ github.ref_name }}
-          RUN_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         shell: bash
         run: |
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          fi
           semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if ! [[ "$TAG" =~ $semver ]]; then
             echo "::error::Tag '$TAG' is not strict 3-part SemVer (vMAJOR.MINOR.PATCH, e.g. v1.2.3). Nothing was published."
@@ -119,12 +83,10 @@ jobs:
           fi
           VERSION="${TAG#v}"
 
-          # The tag must still point at the commit this run was started for.
-          TAG_SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
-          RUN_COMMIT=$(git rev-parse "$RUN_SHA^{commit}")
-          HEAD_SHA=$(git rev-parse HEAD)
-          if [[ "$TAG_SHA" != "$RUN_COMMIT" || "$HEAD_SHA" != "$RUN_COMMIT" ]]; then
-            echo "::error::Tag $TAG ($TAG_SHA) no longer matches the commit this run was triggered for ($RUN_COMMIT). Nothing was published."
+          RUN_COMMIT=$(git rev-parse HEAD)
+          TAG_SHA=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)
+          if [[ "$TAG_SHA" != "$RUN_COMMIT" && ( "$EVENT_NAME" == "push" || -n "$TAG_SHA" ) ]]; then
+            echo "::error::Tag $TAG must point to the release commit $RUN_COMMIT. Nothing was published."
             exit 1
           fi
 
@@ -149,6 +111,43 @@ jobs:
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag for a manual release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        shell: bash
+        run: |
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$(git rev-parse HEAD)" --silent
+          fi
+
+  publish:
+    name: Publish to Devvit App Store
+    needs: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag still points to the release commit
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Tag $TAG no longer points to the release commit. Nothing was published."
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -178,7 +177,7 @@ jobs:
         env:
           DEVVIT_AUTH_TOKEN: ${{ secrets.DEVVIT_AUTH_TOKEN }}
           DEVVIT_ALLOW_SOURCE_UPLOAD: '1'
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
           VISIBILITY: ${{ inputs.visibility }}
         shell: bash
         run: |
@@ -191,7 +190,7 @@ jobs:
       - name: Assert the store has the tagged version
         env:
           DEVVIT_AUTH_TOKEN: ${{ secrets.DEVVIT_AUTH_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
         shell: bash
         run: |
           PUBLISHED=$(npx --no devvit view "@$VERSION" version </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1 || true)
@@ -204,8 +203,8 @@ jobs:
 
       - name: Write job summary
         env:
-          TAG: ${{ steps.ver.outputs.tag }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
           VISIBILITY: ${{ inputs.visibility }}
         run: |
           printf '### Published %s\n\n- Version: `%s`\n- Tag: `%s`\n- Visibility: `%s`\n- Commit: `%s`\n' \
@@ -213,19 +212,17 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    needs: publish
+    needs: [tag, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # The only job that can write to the repository; it only runs after a
-    # successful publish.
     permissions:
       contents: write
     steps:
       - name: Create GitHub Release for the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.publish.outputs.tag }}
-          VERSION: ${{ needs.publish.outputs.version }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
           VISIBILITY: ${{ inputs.visibility }}
         shell: bash
         run: |
