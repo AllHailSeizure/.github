@@ -1,0 +1,76 @@
+# Reusable opt-in Codex review request. When a pull request is labelled with the
+# opt-in label (codex-review by default), the caller asks this workflow to post
+# the review request comment on the pull request and then remove the label, so
+# the label can be added again for a re-review. Pull requests without the label
+# are never touched, and pull requests from forks are skipped. The comment is
+# posted as the account Codex accepts requests from, not as github-actions[bot],
+# which Codex turns down. No pull request code is checked out.
+name: Codex review
+
+"on":
+  workflow_call:
+    inputs:
+      pull_number:
+        description: Pull request number to request a Codex review on
+        type: number
+        required: true
+      label:
+        description: Opt-in label that requests the review and is removed afterwards
+        type: string
+        required: false
+        default: codex-review
+      comment:
+        description: Comment posted on the pull request to request the review
+        type: string
+        required: false
+        default: "@codex review"
+    secrets:
+      token:
+        description: Used to post the review request comment as a user account
+        required: true
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  codex-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Post the review request and remove the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_TOKEN: ${{ secrets.token }}
+          PULL_NUMBER: ${{ inputs.pull_number }}
+          LABEL: ${{ inputs.label }}
+          COMMENT: ${{ inputs.comment }}
+        run: |
+          set -euo pipefail
+          if [ -z "${REVIEW_TOKEN}" ]; then
+            echo "::error::CODEX_REVIEW_TOKEN is missing or empty; cannot post the Codex review request."
+            exit 1
+          fi
+          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PULL_NUMBER}")"
+          state="$(jq -r .state <<<"$pr")"
+          head_repo="$(jq -r '.head.repo.full_name // ""' <<<"$pr")"
+          base_repo="$(jq -r '.base.repo.full_name' <<<"$pr")"
+          if [ "$state" != "open" ]; then
+            echo "Pull request #${PULL_NUMBER} is ${state}; skipping."
+            exit 0
+          fi
+          if [ -z "$head_repo" ] || [ "$head_repo" != "$base_repo" ]; then
+            echo "Pull request #${PULL_NUMBER} comes from a fork; skipping."
+            exit 0
+          fi
+          if ! jq -e --arg l "$LABEL" '.labels[] | select(.name == $l)' <<<"$pr" >/dev/null; then
+            echo "Pull request #${PULL_NUMBER} does not have the ${LABEL} label; skipping."
+            exit 0
+          fi
+          GH_TOKEN="${REVIEW_TOKEN}" gh pr comment "$PULL_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$COMMENT"
+          echo "Posted the Codex review request on #${PULL_NUMBER}."
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${PULL_NUMBER}/labels/$(jq -rn --arg l "$LABEL" '$l|@uri')" >/dev/null
+          echo "Removed the ${LABEL} label from #${PULL_NUMBER}."
