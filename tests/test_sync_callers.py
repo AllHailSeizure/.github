@@ -23,6 +23,9 @@ UPDATE_ROLLOUT = """name: Update PRs
 on:
   push:
     branches: [master]   # the repo's default branch
+  workflow_run:
+    workflows: [Automerge]
+    types: [completed]
 
 permissions:
   contents: write
