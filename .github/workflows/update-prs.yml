@@ -1,0 +1,76 @@
+# Reusable "keep open pull requests up to date" workflow. Call it from a
+# workflow that runs on a push to the base branch. Every open pull request on
+# that base which is behind it gets the base merged in (the same as clicking
+# Update branch), so nobody has to click it by hand.
+#
+# Left alone: pull requests from forks, conflicted pull requests, pull requests
+# with a skip label (automerge by default, which the automerge gate already
+# keeps up to date one at a time), and drafts when include_drafts is false.
+# The CI run GitHub holds for a workflow-made update is approved (the caller
+# must grant actions: write), so CI runs on the updated head. No pull request
+# code is checked out or run here.
+name: Update PRs
+
+"on":
+  workflow_call:
+    inputs:
+      base_branch:
+        description: Base branch whose open pull requests are updated (default the pushed branch)
+        type: string
+        required: false
+        default: ""
+      skip_labels:
+        description: Comma-separated labels whose pull requests are left alone
+        type: string
+        required: false
+        default: automerge
+      include_drafts:
+        description: Also update draft pull requests
+        type: boolean
+        required: false
+        default: true
+      source_ref:
+        description: Ref of AllHailSeizure/.github to check out (the same pin as uses:)
+        type: string
+        required: false
+        default: master
+    secrets:
+      token:
+        description: Optional user account to make the updates as (CI then starts without approval)
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  update-prs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Checkout AllHailSeizure/.github
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AllHailSeizure/.github
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Update open pull requests that are behind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_TOKEN: ${{ secrets.token }}
+          UPDATE_AS_USER: ${{ secrets.token != '' }}
+          UPDATE_BASE_BRANCH: ${{ inputs.base_branch }}
+          UPDATE_SKIP_LABELS: ${{ inputs.skip_labels }}
+          UPDATE_INCLUDE_DRAFTS: ${{ inputs.include_drafts }}
+        run: python tools/update_prs.py
