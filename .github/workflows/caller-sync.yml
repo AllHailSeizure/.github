@@ -43,16 +43,11 @@ jobs:
         id: access
         env:
           CALLER_SYNC_TOKEN: ${{ secrets.CALLER_SYNC_TOKEN }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         run: |
           if [ -n "$CALLER_SYNC_TOKEN" ]; then
             echo "limited=false" >> "$GITHUB_OUTPUT"
-          elif [ "$DRY_RUN" = "true" ]; then
-            echo "limited=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::CALLER_SYNC_TOKEN is not set, so this dry run only sees public repos and cannot read their Actions policies."
           else
-            echo "::error::CALLER_SYNC_TOKEN is not set. Applying needs it (a fine-grained PAT owned by AllHailSeizure stored as this repository's secret); only dry runs work without it."
-            exit 1
+            echo "limited=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Sync callers

@@ -48,6 +48,7 @@ DOT_GITHUB_REPO = ".github"
 WORKFLOWS_DIR = ".github/workflows"
 PLACEHOLDER = re.compile(r"(?<!\$)\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 NEEDS_REQUIRED_CHECKS = {"automerge.yml"}
+RAW_PARAMS = {"default_branch"}  # rendered as written, not quoted
 
 
 class ApiError(RuntimeError):
@@ -77,6 +78,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             names.append(name)
     args.repos = names or None
     return args
+
+
+def resolve_access(limited: bool, dry_run: bool) -> tuple[bool, str]:
+    """Without the sync secret an applying run plans read-only and applies nothing (still a success)."""
+    if limited and not dry_run:
+        return True, "CALLER_SYNC_TOKEN is not set, so nothing was applied. This run only planned, with read-only access."
+    return dry_run, ""
 
 
 def resolve_dry_run(event_name: str | None, dry_run: bool) -> bool:
@@ -168,8 +176,14 @@ def render(template: str, values: dict[str, list[str]]) -> str:
             indent, name = whole.groups()
             out.extend(f"{indent}{value}" for value in values[name])
             continue
-        out.append(PLACEHOLDER.sub(lambda m: ", ".join(json.dumps(v) for v in values[m.group(1)]), line))
+        out.append(PLACEHOLDER.sub(lambda m: _inline(m.group(1), values[m.group(1)]), line))
     return normalise("\n".join(out)) or ""
+
+
+def _inline(name: str, items: list[str]) -> str:
+    if name in RAW_PARAMS:
+        return ", ".join(items)
+    return ", ".join(json.dumps(v) for v in items)
 
 
 def split_checks(raw: str) -> list[str]:
@@ -254,11 +268,14 @@ class FilePlan:
         return self.status in ("missing", "outdated")
 
 
-def resolve_values(caller: Caller, settings: dict[str, Any], current: str | None, detected: dict[str, list[str]]) -> tuple[dict[str, list[str]], list[str]]:
+def resolve_values(caller: Caller, settings: dict[str, Any], current: str | None, detected: dict[str, list[str]], default_branch: str = "master") -> tuple[dict[str, list[str]], list[str]]:
     overrides = (settings.get("params") or {}).get(caller.file) or {}
     values: dict[str, list[str]] = {}
     missing: list[str] = []
     for name in caller.params:
+        if name == "default_branch" and name not in overrides:
+            values[name] = [default_branch]
+            continue
         found = _as_list(overrides.get(name)) if name in overrides else []
         if not found and current is not None and name in EXTRACTORS:
             try:
@@ -291,7 +308,7 @@ def plan_files(callers: list[Caller], config: dict[str, Any], state: RepoState) 
         ):
             plans.append(FilePlan(caller.file, caller.path, "skipped", "no required status checks on the default branch"))
             continue
-        values, missing = resolve_values(caller, settings, current, state.detected)
+        values, missing = resolve_values(caller, settings, current, state.detected, state.default_branch)
         if missing:
             if "required_checks" in missing and caller.file in NEEDS_REQUIRED_CHECKS:
                 reason = "no required status checks on the default branch"
@@ -678,9 +695,11 @@ def describe_files(files: list[FilePlan]) -> str:
     return "; ".join(f"{f.caller}: {f.status}" + (f" ({f.reason})" if f.reason else "") for f in files)
 
 
-def summary_markdown(reports: list[RepoReport], skipped: list[tuple[str, str]], failures: list[tuple[str, str]], *, dry_run: bool, limited: bool, owner: str) -> str:
+def summary_markdown(reports: list[RepoReport], skipped: list[tuple[str, str]], failures: list[tuple[str, str]], *, dry_run: bool, limited: bool, owner: str, notice: str = "") -> str:
     mode = "Dry run, nothing changed" if dry_run else "Applied"
     lines = [f"## Caller sync for {owner}", "", f"{mode}."]
+    if notice:
+        lines += ["", notice]
     if limited:
         lines += ["", "Ran with read-only access: private repos were not visible (skipped: no access) and repository Actions policies could not be read."]
     lines += ["", "| repo | visibility | callers | policy | pull request |", "| --- | --- | --- | --- | --- |"]
@@ -701,9 +720,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     dry_run = resolve_dry_run(os.environ.get("GITHUB_EVENT_NAME"), args.dry_run)
     limited = os.environ.get("CALLER_SYNC_LIMITED", "false").lower() == "true"
-    if limited and not dry_run:
-        print("::error::Applying needs the CALLER_SYNC_TOKEN repository secret; only dry runs work without it.")
-        return 1
+    dry_run, notice = resolve_access(limited, dry_run)
+    if notice:
+        print(f"::notice::{notice}")
     config = load_config(args.config)
     callers = load_callers(args.callers_dir)
     owner = config["owner"]
@@ -712,7 +731,11 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[tuple[str, str]] = []
     if args.repos:
         known = {t["name"] for t in targets} | {n for n, _ in skipped}
-        failures += [(n, "not a discovered owned repo") for n in args.repos if n not in known]
+        unknown = [n for n in args.repos if n not in known]
+        if limited:
+            skipped += [(n, "no access (private, or not an owned repo)") for n in unknown]
+        else:
+            failures += [(n, "not a discovered owned repo") for n in unknown]
         targets = [t for t in targets if t["name"] in args.repos]
         skipped = [s for s in skipped if s[0] in args.repos]
 
@@ -739,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, why in skipped:
         print(f"{name}: skipped ({why})")
 
-    text = summary_markdown(reports, skipped, failures, dry_run=dry_run, limited=limited, owner=owner)
+    text = summary_markdown(reports, skipped, failures, dry_run=dry_run, limited=limited, owner=owner, notice=notice)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
