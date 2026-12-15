@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bring every open pull request that is behind its base branch up to date.
 
-Runs after a push to the base branch. For each open pull request on that base
+Runs after a push to the base branch, or after the Automerge workflow finishes
+(its merges are pushes a workflow made, which start no push workflows). For each open pull request on that base
 it merges the base into the PR branch with the update-branch API (a merge
 update, never a rebase), pinned to the head it read so a concurrent push is
 never overwritten.
@@ -124,6 +125,37 @@ def summarize(results: list[Result]) -> str:
         for r in group:
             lines.append(f"  #{r.number}: {r.detail}")
     return "\n".join(lines)
+
+
+def read_event(path: str) -> dict:
+    """The triggering event payload, or {} when it cannot be read."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def resolve_base(env: dict[str, str], event: dict) -> str:
+    """Base branch to update PRs against.
+
+    The explicit input wins. A push uses the pushed branch. Any other event
+    (workflow_run after the Automerge workflow, which runs on the default branch)
+    uses the repository's default branch.
+    """
+    explicit = env.get("UPDATE_BASE_BRANCH", "").strip()
+    if explicit:
+        return explicit
+    ref = env.get("GITHUB_REF", "")
+    if env.get("GITHUB_EVENT_NAME", "") == "push" and ref.startswith("refs/heads/"):
+        return ref.removeprefix("refs/heads/")
+    default = str((event.get("repository") or {}).get("default_branch") or "")
+    if default:
+        return default
+    return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
 
 
 # --- GitHub calls -----------------------------------------------------------
@@ -249,10 +281,7 @@ def _approve(r: Result, runs: list[dict], repo: str, env: dict[str, str]) -> Res
 def main() -> int:
     env = os.environ.copy()
     repo = env.get("GITHUB_REPOSITORY", "")
-    base = env.get("UPDATE_BASE_BRANCH", "").strip()
-    if not base:
-        ref = env.get("GITHUB_REF", "")
-        base = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
+    base = resolve_base(env, read_event(env.get("GITHUB_EVENT_PATH", "")))
     if not repo or not base:
         print("::error::repository or base branch is not known")
         return 1
