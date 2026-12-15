@@ -21,3 +21,7 @@ A file in an individual repo always takes precedence over the one here.
 - **[Governance separation](.github/workflows/governance.yml)** fails a PR that changes governance files (repo rules, CI, agent config; see [`governance.json`](governance.json)) together with anything else. A repo can add its own paths in `.github/governance.json`.
 
 Repos opt in with a short caller workflow that references these with `uses: AllHailSeizure/.github/.github/workflows/<name>.yml@master`.
+
+## Shared callers
+
+Every owned repo gets the shared caller workflows in [`callers/`](callers/) (Codex review and automerge so far). The [caller-sync workflow](.github/workflows/caller-sync.yml) runs nightly: where a repo's caller is missing or differs from its template, it opens or updates one pull request on `automation-bot/sync-callers`, labelled `automerge`, that touches only those workflow files, and on public repos it makes sure the repository Actions policy allows `pull_request_target` for the callers that need it. It never pushes to a default branch. Automerge is skipped where the default branch has no required status checks, and a caller that another open PR is already changing is left alone. Per-repo exclusions and values live in [`callers.yml`](callers.yml); adding a caller is adding a file to `callers/`. Manual runs default to a dry run.
