@@ -1,7 +1,7 @@
 # AllHailSeizure account-wide GitHub label scheme.
 # Source of truth for tools/sync_labels.py.
 #
-# Shared labels (8 type + 3 priority + automerge) apply to every owned,
+# Shared labels (8 type + 3 priority + automerge + review) apply to every owned,
 # non-fork, non-archived repo the sync discovers (the `.github` repo
 # itself is skipped). Per-repo extras and overrides under repos are
 # applied only on that repo; a key for a repo that is not discovered
@@ -58,6 +58,11 @@ shared:
   - name: automerge
     color: "87BF5E"
     description: Squash-merge this PR when required CI checks are green.
+
+  # Opt-in label used by the reusable Codex review workflow.
+  - name: review
+    color: "1D76DB"
+    description: Request a Codex review
 
 # Old name -> new name. The sync renames in place so existing issues
 # and PRs keep the label. If the new name already exists, the old name
