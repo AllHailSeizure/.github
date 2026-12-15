@@ -179,6 +179,29 @@ class Main(unittest.TestCase):
         appr.assert_called_once()
 
 
+class Base(unittest.TestCase):
+    def test_explicit_input_wins(self):
+        env = {"UPDATE_BASE_BRANCH": "dev", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/master"}
+        self.assertEqual(up.resolve_base(env, {}), "dev")
+
+    def test_push_uses_pushed_branch(self):
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/master"}
+        self.assertEqual(up.resolve_base(env, {"repository": {"default_branch": "other"}}), "master")
+
+    def test_workflow_run_uses_default_branch(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REF": "refs/heads/trunk"}
+        event = {"repository": {"default_branch": "master"}, "workflow_run": {"head_branch": "feature"}}
+        self.assertEqual(up.resolve_base(env, event), "master")
+
+    def test_workflow_run_without_payload_falls_back_to_ref(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REF": "refs/heads/master"}
+        self.assertEqual(up.resolve_base(env, {}), "master")
+
+    def test_read_event_missing_file(self):
+        self.assertEqual(up.read_event("/nonexistent/event.json"), {})
+        self.assertEqual(up.read_event(""), {})
+
+
 class Approve(unittest.TestCase):
     def setUp(self):
         up.time.sleep = lambda s: None  # type: ignore[assignment]

@@ -1,5 +1,6 @@
 # Reusable "keep open pull requests up to date" workflow. Call it from a
-# workflow that runs on a push to the base branch. Every open pull request on
+# workflow that runs on a push to the base branch and when the Automerge
+# workflow completes (merges made by a workflow start no push workflows). Every open pull request on
 # that base which is behind it gets the base merged in (the same as clicking
 # Update branch), so nobody has to click it by hand.
 #
@@ -15,7 +16,7 @@ name: Update PRs
   workflow_call:
     inputs:
       base_branch:
-        description: Base branch whose open pull requests are updated (default the pushed branch)
+        description: Base branch whose open pull requests are updated (default the pushed branch, or the default branch for other events)
         type: string
         required: false
         default: ""
