@@ -16,6 +16,30 @@ CONFIG = sc.load_config(ROOT / "callers.yml")
 CALLERS = sc.load_callers(ROOT / "callers")
 AUTOMERGE = next(c for c in CALLERS if c.file == "automerge.yml")
 REVIEW = next(c for c in CALLERS if c.file == "codex-review.yml")
+UPDATE = next(c for c in CALLERS if c.file == "update-prs.yml")
+UPDATE_TEXT = sc.render(UPDATE.template, {"default_branch": ["master"]})
+UPDATE_ROLLOUT = """name: Update PRs
+
+on:
+  push:
+    branches: [master]   # the repo's default branch
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: update-prs
+  cancel-in-progress: false
+
+jobs:
+  update-prs:
+    uses: AllHailSeizure/.github/.github/workflows/update-prs.yml@master
+    # with:
+    #   include_drafts: false    # default true
+    #   skip_labels: automerge   # default
+"""
 CHECKS = ["Lint", "Tests (ubuntu-latest, Python 3.10)", "Wheel"]
 
 
@@ -48,10 +72,21 @@ def _status(plans, caller):
 
 class TemplateTests(unittest.TestCase):
     def test_callers_found_from_directory(self) -> None:
-        self.assertEqual({c.file for c in CALLERS}, {"automerge.yml", "codex-review.yml"})
+        self.assertEqual({c.file for c in CALLERS}, {"automerge.yml", "codex-review.yml", "update-prs.yml"})
         self.assertEqual(AUTOMERGE.params, ["ci_workflows", "required_checks"])
         self.assertEqual(REVIEW.params, [])
         self.assertTrue(AUTOMERGE.pull_request_target and REVIEW.pull_request_target)
+        self.assertEqual(UPDATE.params, ["default_branch"])
+        self.assertFalse(UPDATE.pull_request_target)
+
+    def test_update_prs_renders_the_rollout_caller(self) -> None:
+        self.assertEqual(UPDATE_TEXT, UPDATE_ROLLOUT)
+
+    def test_update_prs_uses_the_repo_default_branch(self) -> None:
+        plans = sc.plan_files(CALLERS, CONFIG, sc.RepoState("x", False, "main", {}))
+        self.assertIn("    branches: [main]   # the repo's default branch\n", _status(plans, "update-prs.yml").desired)
+        plans = sc.plan_files(CALLERS, CONFIG, _state(files={UPDATE.path: UPDATE_ROLLOUT}))
+        self.assertEqual(_status(plans, "update-prs.yml").status, "ok")
 
     def test_render_line_and_inline_placeholders(self) -> None:
         text = _automerge()
@@ -108,6 +143,7 @@ class PlanFilesTests(unittest.TestCase):
         plans = sc.plan_files(CALLERS, CONFIG, _state("hotel-kline-game", private=True, files={AUTOMERGE.path: "custom", REVIEW.path: None}))
         self.assertEqual(_status(plans, "automerge.yml").status, "excluded")
         self.assertEqual(_status(plans, "codex-review.yml").status, "missing")
+        self.assertEqual(_status(plans, "update-prs.yml").status, "missing")
 
     def test_generic_exclude(self) -> None:
         config = dict(CONFIG, repos={"weedeat": {"exclude": ["codex-review.yml"], "params": {}}})
@@ -122,7 +158,7 @@ class PlanFilesTests(unittest.TestCase):
         self.assertEqual(_status(plans, "codex-review.yml").status, "missing")
 
     def test_no_required_checks_skips_even_with_an_existing_caller(self) -> None:
-        plans = sc.plan_files(CALLERS, CONFIG, _state("weedeat", files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template}, checks=[]))
+        plans = sc.plan_files(CALLERS, CONFIG, _state("weedeat", files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template, UPDATE.path: UPDATE_TEXT}, checks=[]))
         self.assertEqual(_status(plans, "automerge.yml").status, "skipped")
 
     def test_config_params_override(self) -> None:
@@ -133,7 +169,7 @@ class PlanFilesTests(unittest.TestCase):
         self.assertIn('workflows: ["Build"]', plan.desired)
 
     def test_another_open_pr_on_the_file_is_left_alone(self) -> None:
-        state = _state("pixelorama-ezgradient", files={}, other_prs={REVIEW.path: 6})
+        state = _state("pixelorama-ezgradient", files={UPDATE.path: UPDATE_TEXT}, other_prs={REVIEW.path: 6})
         plans = sc.plan_files(CALLERS, CONFIG, state)
         self.assertEqual(_status(plans, "codex-review.yml").status, "pending")
         self.assertEqual(_status(plans, "automerge.yml").status, "excluded")
@@ -147,6 +183,13 @@ class PlanPolicyTests(unittest.TestCase):
 
     def test_private_repos_need_no_policy(self) -> None:
         self.assertEqual(self._plan(_state(private=True, files={})).action, "not-needed")
+
+    def test_update_prs_needs_no_policy(self) -> None:
+        state = _state(files={}, policies=[_policy([AUTOMERGE.path, REVIEW.path])])
+        self.assertEqual(self._plan(state).action, "none")
+        files = sc.plan_files(CALLERS, CONFIG, _state("weedeat", files={}, checks=[]))
+        files = [f for f in files if f.caller == "update-prs.yml"]
+        self.assertEqual(sc.plan_policy(CALLERS, files, _state("weedeat", files={}), CONFIG["policy_events"]).action, "not-needed")
 
     def test_covered(self) -> None:
         state = _state(files={}, policies=[_policy([AUTOMERGE.path, REVIEW.path])])
@@ -181,7 +224,7 @@ class PlanPolicyTests(unittest.TestCase):
 
 class PlanPrTests(unittest.TestCase):
     def _files(self):
-        return sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: None}))
+        return sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: None, UPDATE.path: UPDATE_TEXT}))
 
     def test_open_when_needed(self) -> None:
         plan = sc.plan_pr(self._files(), _state(), "automerge")
@@ -189,7 +232,7 @@ class PlanPrTests(unittest.TestCase):
         self.assertEqual(list(plan.changes), [REVIEW.path])
 
     def test_nothing_when_up_to_date(self) -> None:
-        files = sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template}))
+        files = sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template, UPDATE.path: UPDATE_TEXT}))
         self.assertEqual(sc.plan_pr(files, _state(), "automerge").action, "none")
 
     def test_existing_correct_pr_is_left_alone(self) -> None:
@@ -206,7 +249,7 @@ class PlanPrTests(unittest.TestCase):
         self.assertEqual(sc.plan_pr(self._files(), state, "automerge").action, "update")
 
     def test_stale_pr_is_reported_not_closed(self) -> None:
-        files = sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template}))
+        files = sc.plan_files(CALLERS, CONFIG, _state(files={AUTOMERGE.path: _automerge(), REVIEW.path: REVIEW.template, UPDATE.path: UPDATE_TEXT}))
         self.assertEqual(sc.plan_pr(files, _state(open_pr={"number": 3}), "automerge").action, "stale")
 
 
@@ -223,6 +266,25 @@ class DiscoveryAndModeTests(unittest.TestCase):
         targets, skipped = sc.discover_repos("AllHailSeizure", payload)
         self.assertEqual([t["name"] for t in targets], ["sidereel"])
         self.assertEqual(skipped, [("Nestor", "fork"), ("old", "archived"), ("simularity-astar", "empty")])
+
+    def test_missing_secret_turns_apply_into_a_clean_plan(self) -> None:
+        dry, notice = sc.resolve_access(True, False)
+        self.assertTrue(dry)
+        self.assertIn("CALLER_SYNC_TOKEN is not set", notice)
+        self.assertIn("nothing was applied", notice)
+        self.assertEqual(sc.resolve_access(True, True), (True, ""))
+        self.assertEqual(sc.resolve_access(False, False), (False, ""))
+
+    def test_main_without_secret_applies_nothing_and_succeeds(self) -> None:
+        from unittest.mock import patch
+        import io, contextlib, os
+        env = {"CALLER_SYNC_LIMITED": "true", "DRY_RUN": "false", "GITHUB_EVENT_NAME": "schedule", "REPOS": ""}
+        buf = io.StringIO()
+        with patch.dict(os.environ, env), patch.object(sc, "list_repos", return_value=[]), \
+                patch.object(sc, "apply_report", side_effect=AssertionError("applied")), contextlib.redirect_stdout(buf):
+            self.assertEqual(sc.main([]), 0)
+        self.assertIn("::notice::CALLER_SYNC_TOKEN is not set", buf.getvalue())
+        self.assertIn("DRY-RUN", buf.getvalue())
 
     def test_schedule_always_applies(self) -> None:
         self.assertFalse(sc.resolve_dry_run("schedule", True))

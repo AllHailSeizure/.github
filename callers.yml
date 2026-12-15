@@ -5,8 +5,9 @@
 # non-empty repo (this repo excluded), through a pull request labelled
 # automerge. Adding a caller is adding a file to callers/.
 #
-# Templates may use {{param}} placeholders. A placeholder alone on its line
-# becomes one line per value at that indent; inside a line it becomes a
+# Templates may use {{param}} placeholders. {{default_branch}} becomes the
+# repo's default branch as written. For other placeholders, one alone on its
+# line becomes one line per value at that indent; inside a line it becomes a
 # comma-separated list of quoted values. Values come from, in order:
 #   1. repos.<repo>.params.<caller file>.<param> below,
 #   2. the repo's current copy of the caller,
@@ -23,9 +24,6 @@ branch: automation-bot/sync-callers
 pr_label: automerge
 pr_title: Sync shared workflow callers
 policy_events: [pull_request_target, workflow_run, workflow_call]
-
-# PR auto-update caller: add callers/update-prs.yml once the shared
-# update-prs workflow is on master. It runs on push, so it needs no policy.
 
 repos:
   hotel-kline-game:
