@@ -1,0 +1,64 @@
+name: Sync callers
+
+# Manual runs default to a dry run. The nightly schedule always applies:
+# it opens or updates one automerge-labelled pull request per repo and
+# never pushes to a default branch. See callers.yml.
+"on":
+  schedule:
+    - cron: "30 8 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan changes without applying them
+        type: boolean
+        default: true
+      repos:
+        description: Optional comma-separated repo names (default is every owned, non-fork, non-archived, non-empty repo)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caller-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Check access
+        id: access
+        env:
+          CALLER_SYNC_TOKEN: ${{ secrets.CALLER_SYNC_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          if [ -n "$CALLER_SYNC_TOKEN" ]; then
+            echo "limited=false" >> "$GITHUB_OUTPUT"
+          elif [ "$DRY_RUN" = "true" ]; then
+            echo "limited=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::CALLER_SYNC_TOKEN is not set, so this dry run only sees public repos and cannot read their Actions policies."
+          else
+            echo "::error::CALLER_SYNC_TOKEN is not set. Applying needs it (a fine-grained PAT owned by AllHailSeizure stored as this repository's secret); only dry runs work without it."
+            exit 1
+          fi
+
+      - name: Sync callers
+        env:
+          GH_TOKEN: ${{ secrets.CALLER_SYNC_TOKEN || github.token }}
+          CALLER_SYNC_LIMITED: ${{ steps.access.outputs.limited }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          REPOS: ${{ github.event_name == 'workflow_dispatch' && inputs.repos || '' }}
+        run: python3 tools/sync_callers.py

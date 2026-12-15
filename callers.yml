@@ -1,0 +1,42 @@
+# Shared workflow callers that every owned repo gets.
+#
+# Each file in callers/ is a caller template. tools/sync_callers.py copies it
+# to .github/workflows/<same name> in every owned, non-fork, non-archived,
+# non-empty repo (this repo excluded), through a pull request labelled
+# automerge. Adding a caller is adding a file to callers/.
+#
+# Templates may use {{param}} placeholders. A placeholder alone on its line
+# becomes one line per value at that indent; inside a line it becomes a
+# comma-separated list of quoted values. Values come from, in order:
+#   1. repos.<repo>.params.<caller file>.<param> below,
+#   2. the repo's current copy of the caller,
+#   3. detection from the repo (ci_workflows and required_checks only).
+# A repo that still has no value for a placeholder is skipped for that
+# caller and the run says why. automerge.yml is skipped where the default
+# branch has no required status checks.
+#
+# Public repos also get a repository Actions policy that allows
+# pull_request_target for the callers that use it.
+
+owner: AllHailSeizure
+branch: automation-bot/sync-callers
+pr_label: automerge
+pr_title: Sync shared workflow callers
+policy_events: [pull_request_target, workflow_run, workflow_call]
+
+# PR auto-update caller: add callers/update-prs.yml once the shared
+# update-prs workflow is on master. It runs on push, so it needs no policy.
+
+repos:
+  hotel-kline-game:
+    # Keeps its own repo-specific automerge.
+    exclude: [automerge.yml]
+  pixelorama-ezgradient:
+    # Automerge here waits on a decision (pixelorama-ezgradient #6).
+    exclude: [automerge.yml]
+  # example-repo:
+  #   exclude: [codex-review.yml]
+  #   params:
+  #     automerge.yml:
+  #       ci_workflows: [CI]
+  #       required_checks: [Lint, Tests]
