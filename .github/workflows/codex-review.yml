@@ -1,5 +1,5 @@
 # Reusable opt-in Codex review request. When a pull request is labelled with the
-# opt-in label (codex-review by default), the caller asks this workflow to post
+# opt-in label (review by default), the caller asks this workflow to post
 # the review request comment on the pull request and then remove the label, so
 # the label can be added again for a re-review. Pull requests without the label
 # are never touched, and pull requests from forks are skipped. The comment is
@@ -18,7 +18,7 @@ name: Codex review
         description: Opt-in label that requests the review and is removed afterwards
         type: string
         required: false
-        default: codex-review
+        default: review
       comment:
         description: Comment posted on the pull request to request the review
         type: string
