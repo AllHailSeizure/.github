@@ -29,9 +29,6 @@ repos:
   hotel-kline-game:
     # Keeps its own repo-specific automerge.
     exclude: [automerge.yml]
-  pixelorama-ezgradient:
-    # Automerge here waits on a decision (pixelorama-ezgradient #6).
-    exclude: [automerge.yml]
   # example-repo:
   #   exclude: [codex-review.yml]
   #   params:

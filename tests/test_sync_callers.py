@@ -172,10 +172,10 @@ class PlanFilesTests(unittest.TestCase):
         self.assertIn('workflows: ["Build"]', plan.desired)
 
     def test_another_open_pr_on_the_file_is_left_alone(self) -> None:
-        state = _state("pixelorama-ezgradient", files={UPDATE.path: UPDATE_TEXT}, other_prs={REVIEW.path: 6})
+        state = _state(files={AUTOMERGE.path: _automerge(), UPDATE.path: UPDATE_TEXT}, other_prs={REVIEW.path: 6})
         plans = sc.plan_files(CALLERS, CONFIG, state)
         self.assertEqual(_status(plans, "codex-review.yml").status, "pending")
-        self.assertEqual(_status(plans, "automerge.yml").status, "excluded")
+        self.assertEqual(_status(plans, "automerge.yml").status, "ok")
         self.assertEqual(sc.plan_pr(plans, state, "automerge").action, "none")
 
 
