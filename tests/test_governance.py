@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from unittest.mock import patch
 import sys
 import unittest
 from pathlib import Path
@@ -234,6 +236,76 @@ class MixEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(paths, ["docs/agents.md", "AGENTS.md"])
         self.assertTrue(gov.mixes_governance(paths, DEFAULT))
+
+
+class FileInventoryTests(unittest.TestCase):
+    repo = "example/fixture"
+    number = 7
+
+    def _list(self, rows, count=None, after=None, raw=None):
+        count = len(rows) if count is None else count
+        before = {"changed_files": count, "head_sha": "abc", "base_sha": "def"}
+        after = before if after is None else after
+        metadata = iter((before, after))
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            if "/files?" in " ".join(cmd):
+                data = "\n".join(json.dumps(row) for row in rows) if raw is None else raw
+            else:
+                data = json.dumps(next(metadata))
+            return subprocess.CompletedProcess(cmd, 0, data, "")
+
+        with patch.object(gov.subprocess, "run", side_effect=run):
+            return gov.list_pr_paths(self.repo, self.number, {}), calls
+
+    def test_complete_inventory_with_rename(self):
+        rows = [
+            {"filename": "src/a.py", "status": "modified"},
+            {"filename": "docs/agents.md", "previous_filename": "AGENTS.md", "status": "renamed"},
+        ]
+        paths, calls = self._list(rows)
+        self.assertEqual(paths, ["src/a.py", "docs/agents.md", "AGENTS.md"])
+        self.assertTrue(gov.mixes_governance(paths, DEFAULT))
+        self.assertEqual(len(calls), 3)
+
+    def test_exact_api_limit_with_verified_count(self):
+        rows = [{"filename": f"src/file{i}.py"} for i in range(3000)]
+        paths, _ = self._list(rows)
+        self.assertEqual(len(paths), 3000)
+        self.assertFalse(gov.mixes_governance(paths, DEFAULT))
+
+    def test_reject_above_api_limit_without_listing(self):
+        rows = [{"filename": f"src/file{i}.py"} for i in range(3000)]
+        with self.assertRaisesRegex(gov.AddonError, "exceed the API limit"):
+            self._list(rows, count=3001)
+
+    def test_reject_truncated_and_duplicate_inventory(self):
+        with self.assertRaisesRegex(gov.AddonError, "incomplete file inventory"):
+            self._list([{"filename": "src/main.py"}], count=2)
+        with self.assertRaisesRegex(gov.AddonError, "duplicate filename"):
+            self._list([{"filename": "src/main.py"}] * 2)
+
+    def test_reject_bad_metadata_and_malformed_files(self):
+        for count in (-1, True, "2"):
+            with self.subTest(count=count), self.assertRaisesRegex(gov.AddonError, "invalid file inventory metadata"):
+                self._list([], count=count)
+        for rows in ([None], [{"filename": ""}], [{"filename": "docs/a.md", "status": "renamed"}]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(gov.AddonError, "invalid file inventory"):
+                self._list(rows)
+        with self.assertRaisesRegex(gov.AddonError, "invalid file inventory"):
+            self._list([], raw="not json")
+
+    def test_reject_head_base_or_count_change(self):
+        before = {"changed_files": 1, "head_sha": "abc", "base_sha": "def"}
+        for key, value in (("changed_files", 2), ("head_sha", "ghi"), ("base_sha", "jkl")):
+            with self.subTest(key=key), self.assertRaisesRegex(gov.AddonError, "changed during listing"):
+                self._list([{"filename": "src/main.py"}], after={**before, key: value})
+
+    def test_valid_zero_file_inventory(self):
+        paths, _ = self._list([])
+        self.assertEqual(paths, [])
 
 
 class GateSkipTests(unittest.TestCase):

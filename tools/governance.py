@@ -258,9 +258,48 @@ def paths_from_pull_files(payload: list[object]) -> list[str]:
     return paths
 
 
+# GitHub's pull-files endpoint caps its entire paginated result, not just
+# individual pages. See https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files.
+PULL_FILES_LIMIT = 3000
+
+
+def _pull_file_snapshot(repo: str, number: int, env: dict[str, str]) -> tuple[int, str, str]:
+    result = subprocess.run(
+        [
+            "gh", "api", f"repos/{repo}/pulls/{number}",
+            "--jq", "{changed_files,head_sha:.head.sha,base_sha:.base.sha}",
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise AddonError(
+            f"failed to read file inventory metadata for {repo}#{number}: "
+            f"{(result.stderr or result.stdout).strip()}"
+        )
+    try:
+        info = json.loads(result.stdout)
+        count, head, base = info["changed_files"], info["head_sha"], info["base_sha"]
+        if (
+            type(count) is not int or count < 0
+            or not isinstance(head, str) or not head.strip()
+            or not isinstance(base, str) or not base.strip()
+        ):
+            raise ValueError("invalid changed_files or commit identity")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise AddonError(f"invalid file inventory metadata for {repo}#{number}: {exc}") from exc
+    return count, head, base
+
+
 def list_pr_paths(repo: str, number: int, env: dict[str, str]) -> list[str]:
     if not repo or not number:
         return []
+    snapshot = _pull_file_snapshot(repo, number, env)
+    count = snapshot[0]
+    if count > PULL_FILES_LIMIT:
+        raise AddonError(
+            f"cannot verify full file inventory for {repo}#{number}: "
+            f"{count} changed files exceed the API limit {PULL_FILES_LIMIT}"
+        )
     result = subprocess.run(
         [
             "gh",
@@ -280,8 +319,32 @@ def list_pr_paths(repo: str, number: int, env: dict[str, str]) -> list[str]:
             f"failed to list files for {repo}#{number}: {(result.stderr or result.stdout).strip()}"
         )
     rows: list[object] = []
-    for line in result.stdout.splitlines():
-        line = line.strip()
-        if line:
-            rows.append(json.loads(line))
+    filenames: set[str] = set()
+    try:
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("file row is not an object")
+            name = row.get("filename")
+            if not isinstance(name, str) or not name.strip() or name in filenames:
+                raise ValueError("missing or duplicate filename")
+            if row.get("status") == "renamed" and (
+                not isinstance(row.get("previous_filename"), str)
+                or not row["previous_filename"].strip()
+            ):
+                raise ValueError("missing renamed file's previous filename")
+            filenames.add(name)
+            rows.append(row)
+    except ValueError as exc:
+        raise AddonError(f"invalid file inventory for {repo}#{number}: {exc}") from exc
+    if len(rows) != count:
+        raise AddonError(
+            f"incomplete file inventory for {repo}#{number}: "
+            f"expected {count}, received {len(rows)}"
+        )
+    if _pull_file_snapshot(repo, number, env) != snapshot:
+        raise AddonError(f"file inventory changed during listing for {repo}#{number}")
     return paths_from_pull_files(rows)
