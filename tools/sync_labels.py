@@ -2,7 +2,7 @@
 """Sync labels.yml to every owned, non-fork, non-archived repository.
 
 Discovers target repos from the GitHub API (current names), excluding
-forks, archived repos, and the `.github` repo itself. Per-repo extras
+forks and archived repos, including the owned `.github` repo. Per-repo extras
 and overrides live under `repos` in labels.yml; shared labels apply to
 every discovered repo.
 
@@ -38,7 +38,6 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCHEME = ROOT / "labels.yml"
-DOT_GITHUB_REPO = ".github"
 REDIRECT_STATUSES = {301, 302, 307, 308}
 MAX_REDIRECTS = 5
 TYPE_AND_PRIORITY_NAMES = frozenset(
@@ -302,7 +301,7 @@ def discover_owned_repos(owner: str, payload: Any) -> list[str]:
         if item.get("fork") or item.get("archived"):
             continue
         name = item.get("name") or ""
-        if name == DOT_GITHUB_REPO or not name:
+        if not name:
             continue
         login = ((item.get("owner") or {}) or {}).get("login")
         if login and login != owner:

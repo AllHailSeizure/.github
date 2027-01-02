@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -26,19 +28,51 @@ def _repo(name: str, *, fork: bool = False, archived: bool = False, owner: str =
 
 
 class DiscoverOwnedReposTests(unittest.TestCase):
-    def test_excludes_forks_archived_and_dot_github(self) -> None:
+    def test_includes_owned_dot_github_but_excludes_forks_and_archived(self) -> None:
         payload = [
             _repo("star-system"),
             _repo("Nestor", fork=True),
             _repo("willow-2.0", fork=True),
             _repo(".github"),
+            _repo(".github", fork=True),
+            _repo(".github", archived=True),
+            _repo(".github", owner="someone-else"),
             _repo("old-lab", archived=True),
             _repo("hotel-kline-game"),
         ]
         self.assertEqual(
             sl.discover_owned_repos("AllHailSeizure", payload),
-            ["star-system", "hotel-kline-game"],
+            ["star-system", ".github", "hotel-kline-game"],
         )
+
+    def test_explicit_dot_github_dry_run_only_reads_target(self) -> None:
+        calls = []
+
+        def fake_api(method, path, **kwargs):
+            calls.append((method, path))
+            self.assertEqual(method, "GET", "dry run may not mutate labels")
+            if path == "user":
+                return {"login": "AllHailSeizure"}
+            if path == "user/repos?affiliation=owner&per_page=100":
+                return [[_repo("synapse")], [_repo(".github")]]
+            if path == "repos/AllHailSeizure/.github/labels?per_page=100":
+                return []
+            self.fail(f"unexpected API call: {method} {path}")
+
+        with (
+            patch.dict(sl.os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}),
+            patch.object(sl, "gh_api", side_effect=fake_api),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            result = sl.main(["--dry-run", "--repo", ".github"])
+        self.assertEqual(result, 0)
+        self.assertIn(".github", out.getvalue())
+        self.assertIn("dry-run, nothing applied", out.getvalue())
+        self.assertEqual(calls, [
+            ("GET", "user"),
+            ("GET", "user/repos?affiliation=owner&per_page=100"),
+            ("GET", "repos/AllHailSeizure/.github/labels?per_page=100"),
+        ])
 
     def test_uses_current_name_from_payload(self) -> None:
         self.assertEqual(

@@ -2,8 +2,8 @@
 # Source of truth for tools/sync_labels.py.
 #
 # Shared labels (8 type + 3 priority + automerge + review) apply to every owned,
-# non-fork, non-archived repo the sync discovers (the `.github` repo
-# itself is skipped). Per-repo extras and overrides under repos are
+# non-fork, non-archived repo the sync discovers, including `.github`.
+# Per-repo extras and overrides under repos are
 # applied only on that repo; a key for a repo that is not discovered
 # is a warning, not a failure. GitHub label names are case-sensitive;
 # use these spellings exactly.
